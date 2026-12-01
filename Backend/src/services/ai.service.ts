@@ -75,6 +75,7 @@ interface genResultProps {
   projectName: string;
   contextFiles: any[];
   messages?: ChatMessage[];
+  onChunk?: (token: string) => void;
 }
 
 /**
@@ -108,6 +109,7 @@ Chat history: ${historyText}`;
         messages: [
           { role: "user", content: summaryPrompt }
         ],
+        // "stream": true,
       });
       break;
     } catch {
@@ -117,7 +119,7 @@ Chat history: ${historyText}`;
 
   return summaryResponse?.choices[0]?.message?.content?.trim() || "";
 }
-export const generateResult = async ({ prompt, projectName, contextFiles = [], messages = [] }: genResultProps) => {
+export const generateResult = async ({ prompt, projectName, contextFiles = [], messages = [], onChunk }: genResultProps) => {
   // Build conversation context: summarize if > 4 messages, otherwise pass raw
   let conversationContext = "";
   if (messages.length > 4) {
@@ -158,7 +160,10 @@ ${file.content}
       .join("\n")}
 `;
 
-  let response;
+  let rawText = "";
+  let finishReason: string | null | undefined = null;
+  const toolCallsMap = new Map<number, { id?: string; name: string; arguments: string }>();
+  let hasResult = false;
   const needsGitTool = /\b(git|push|commit|pr|pull request|github|branch)\b/i.test(prompt);
 
   try {
@@ -167,8 +172,13 @@ ${file.content}
     for (const model of models) {
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          response = await ai.chat.completions.create({
+          rawText = "";
+          finishReason = null;
+          toolCallsMap.clear();
+
+          const stream = await ai.chat.completions.create({
             model,
+            stream: true,
             ...(needsGitTool ? { tools } : {}),
             max_completion_tokens: 8192,
             reasoning_effort: "low",
@@ -180,6 +190,34 @@ ${file.content}
               content: `${workspaceContext} User: ${prompt}`
             }]
           });
+
+          for await (const chunk of stream) {
+            const choice = chunk.choices[0];
+            if (!choice) continue;
+
+            if (choice.finish_reason) {
+              finishReason = choice.finish_reason;
+            }
+
+            const deltaContent = choice.delta?.content;
+            if (deltaContent) {
+              rawText += deltaContent;
+              onChunk?.(deltaContent);
+            }
+
+            if (choice.delta?.tool_calls) {
+              for (const tc of choice.delta.tool_calls) {
+                const idx = tc.index ?? 0;
+                const existing = toolCallsMap.get(idx) ?? { name: "", arguments: "" };
+                if (tc.id) existing.id = tc.id;
+                if (tc.function?.name) existing.name += tc.function.name;
+                if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+                toolCallsMap.set(idx, existing);
+              }
+            }
+          }
+
+          hasResult = true;
           break;
         } catch (error: any) {
           // Recover if Groq rejected a "json" tool call that actually contains valid workspace JSON
@@ -224,7 +262,7 @@ ${file.content}
         }
       }
 
-      if (response) break;
+      if (hasResult) break;
     }
   } catch (error: any) {
     console.error("Gemini API Error:", error);
@@ -250,7 +288,7 @@ Please try again in a few moments.`,
     };
   }
 
-  if (!response) {
+  if (!hasResult) {
     return {
       text: `⚠️ Kanvas couldn't generate a response.
 
@@ -260,15 +298,15 @@ Please try again in a few moments.`,
       startCommand: null,
     };
   }
-  console.log("------------" + JSON.stringify(response.choices[0]?.message))
-  console.log("------------" + JSON.stringify(response.choices[0]?.message.tool_calls))
 
-  const pushCall = response.choices[0]?.message.tool_calls?.find(
-    (c) => c.function.name === "git_push"
-  );
+  const toolCalls = Array.from(toolCallsMap.values());
+  console.log("------------" + JSON.stringify({ content: rawText, tool_calls: toolCalls }))
+  console.log("------------" + JSON.stringify(toolCalls))
+
+  const pushCall = toolCalls.find((c) => c.name === "git_push");
   if (pushCall) {
     let args: any = {};
-    try { args = JSON.parse(pushCall.function.arguments || "{}"); } catch { }
+    try { args = JSON.parse(pushCall.arguments || "{}"); } catch { }
     return {
       text: "",
       fileTree: {},
@@ -277,8 +315,7 @@ Please try again in a few moments.`,
       gitPush: { message: args.message, branch: args.branch, openPr: args.openPr },
     };
   }
-  const rawText = (response.choices[0]!.message.content || "").trim();
-  const finishReason = response.choices[0]?.finish_reason
+  rawText = rawText.trim();
 
   // Conversation Mode: only treat as Workspace JSON if it starts with '{' or '```json'
   if (!rawText.startsWith("{") && !/^```json\b/i.test(rawText)) {

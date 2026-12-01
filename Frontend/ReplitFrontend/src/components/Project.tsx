@@ -73,6 +73,35 @@ export default function Project() {
     scrollToBottom();
   }, [msgList]); // Scroll whenever msgList changes
 
+  // Extract the "text" field from a partial Workspace JSON stream so raw JSON isn't shown while streaming
+  const extractStreamDisplay = (raw: string): string => {
+    const trimmed = raw.trimStart();
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("```")) {
+      return raw;
+    }
+    const match = /"text"\s*:\s*"/.exec(trimmed);
+    if (!match) return "Thinking...";
+    let out = "";
+    let escaped = false;
+    for (let i = match.index + match[0].length; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (escaped) {
+        if (ch === "n") out += "\n";
+        else if (ch === "t") out += "\t";
+        else if (ch === "r") out += "\r";
+        else out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        break;
+      } else {
+        out += ch;
+      }
+    }
+    return out || "Generating workspace...";
+  };
+
   const sendChat = async () => {
     const userText = userChat;
     reset();
@@ -84,37 +113,98 @@ export default function Project() {
       msg: userText.trim(),
       createdAt: new Date().toLocaleString(),
     };
-    console.log(userText);
-    console.log(newMessage);
     setMsgList((prevMsgList) => [...prevMsgList, newMessage]);
-    console.log(msgList);
     setNoChat(() => false);
-    const chatRes = await fetch(
-      `${import.meta.env.VITE_BACKEND_URL}/send-message`,
-      {
-        headers: {
-          token: localStorage.getItem("token") || "",
-          "Content-Type": "application/json", // ✅ Critical
+
+    try {
+      const chatRes = await fetch(
+        `${import.meta.env.VITE_BACKEND_URL}/send-message`,
+        {
+          headers: {
+            token: localStorage.getItem("token") || "",
+            "Content-Type": "application/json", // ✅ Critical
+          },
+          method: "POST",
+          body: JSON.stringify({
+            msg: userText,
+            projectId: projectId,
+          }),
         },
-        method: "POST",
-        body: JSON.stringify({
-          msg: userText,
-          projectId: projectId,
-        }),
-      },
-    );
-    const res = await chatRes.json();
-    console.log(res, "res");
-    const newAIMessage: ConversationProps = {
-      // role: "assistant", //assitant or user
-      isAi: true,
-      msg: res.aiMsg.msg,
-      createdAt: res.aiMsg.createdAt,
-    };
-    setMsgList((prevMsgList) => [...prevMsgList, newAIMessage]);
-    // scrollToBottom();
-    setIsAIResReady(() => true);
-    setIsLoading(() => false);
+      );
+
+      const contentType = chatRes.headers.get("content-type") || "";
+      if (!contentType.includes("text/event-stream") || !chatRes.body) {
+        const res = await chatRes.json();
+        const newAIMessage: ConversationProps = {
+          isAi: true,
+          msg: res.aiMsg.msg,
+          createdAt: res.aiMsg.createdAt,
+        };
+        setMsgList((prevMsgList) => [...prevMsgList, newAIMessage]);
+        return;
+      }
+
+      const reader = chatRes.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let rawStream = "";
+      let hasAddedBubble = false;
+
+      const upsertAiBubble = (msgText: string, createdAt?: string) => {
+        if (!hasAddedBubble) {
+          hasAddedBubble = true;
+          setIsAIResReady(() => true);
+          setMsgList((prev) => [
+            ...prev,
+            { isAi: true, msg: msgText, createdAt: createdAt || new Date().toLocaleString() },
+          ]);
+        } else {
+          setMsgList((prev) => {
+            const updated = [...prev];
+            const last = updated[updated.length - 1];
+            updated[updated.length - 1] = {
+              ...last,
+              msg: msgText,
+              ...(createdAt ? { createdAt } : {}),
+            };
+            return updated;
+          });
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() || "";
+
+        for (const event of events) {
+          const dataLine = event
+            .split(/\r?\n/)
+            .find((l) => l.startsWith("data: "));
+          if (!dataLine) continue;
+
+          const payload = JSON.parse(dataLine.slice(6));
+
+          if (payload.type === "chunk") {
+            rawStream += payload.token;
+            const displayMsg = extractStreamDisplay(rawStream);
+            if (displayMsg.trim()) {
+              upsertAiBubble(displayMsg);
+            }
+          } else if (payload.type === "done" && payload.aiMsg) {
+            upsertAiBubble(payload.aiMsg.msg, payload.aiMsg.createdAt);
+          } else if (payload.type === "error") {
+            upsertAiBubble(payload.message || "Something went wrong.");
+          }
+        }
+      }
+    } finally {
+      setIsAIResReady(() => true);
+      setIsLoading(() => false);
+    }
   };
   useEffect(() => {
     if (!instanceId) return;
@@ -129,7 +219,7 @@ export default function Project() {
             clearInterval(heartBeat);
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     }, 1000 * 30);
     return () => clearInterval(heartBeat);
   }, [projectId]);
@@ -300,7 +390,7 @@ export default function Project() {
                   onLoad={() => setTimeout(() => setLoaded(true), 3500)}
                   className={`transition-opacity duration-500 ${loaded ? "opacity-100" : "opacity-0"}`}
                   src={`https://ws-${instanceId}.kanvas.advertises.co.in/?folder=/tmp/kanvas`}
-                  // src={`http://${publicDnsName}:8080/?folder=/tmp/kanvas`}
+                // src={`http://${publicDnsName}:8080/?folder=/tmp/kanvas`}
                 />
               </div>
             )}
@@ -315,7 +405,7 @@ export default function Project() {
                     onLoad={() => setTimeout(() => setLoaded(true), 3500)}
                     className={`transition-opacity duration-500 ${loaded ? "opacity-100" : "opacity-0"}`}
                     src={`https://ws-${instanceId}.kanvas.advertises.co.in/?folder=/tmp/kanvas`}
-                    // src={`http://${publicDnsName}:8080/?folder=/tmp/kanvas`}
+                  // src={`http://${publicDnsName}:8080/?folder=/tmp/kanvas`}
                   />
                 </div>
                 {showAISidebar && (

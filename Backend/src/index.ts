@@ -620,44 +620,69 @@ app.post("/send-message", middleAuth, async (req, res) => {
         select: { isAi: true, msg: true },
     });
 
-    const aiResult = await generateResult({ prompt, projectName: project?.projectName!, contextFiles: relevantFiles, messages: pastMessages })
-    if (aiResult.gitPush) {
-        const plan = {
-            message: String(aiResult.gitPush.message || "Update from Kanvas").replace(/\s+/g, " ").trim().slice(0, 100),
-            branch: sanitizeBranch(aiResult.gitPush.branch),
-            openPr: aiResult.gitPush.openPr === true,
-        };
-        await redis.set(pendingKey, JSON.stringify(plan), "EX", 600);
-        return res.json({
-            aiMsg: await saveAiMsg(
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const sendEvent = (data: unknown) => {
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+        const aiResult = await generateResult({
+            prompt,
+            projectName: project?.projectName!,
+            contextFiles: relevantFiles,
+            messages: pastMessages,
+            onChunk: (token) => sendEvent({ type: "chunk", token }),
+        });
+
+        if (aiResult.gitPush) {
+            const plan = {
+                message: String(aiResult.gitPush.message || "Update from Kanvas").replace(/\s+/g, " ").trim().slice(0, 100),
+                branch: sanitizeBranch(aiResult.gitPush.branch),
+                openPr: aiResult.gitPush.openPr === true,
+            };
+            await redis.set(pendingKey, JSON.stringify(plan), "EX", 600);
+            const aiMsg = await saveAiMsg(
                 projectId,
                 `I'll commit your changes ("${plan.message}") and push to branch \`${plan.branch}\`${plan.openPr ? ", then open a pull request" : ""}. Reply **yes** to confirm or **no** to cancel.`,
                 usrMsg.id
-            ),
-        });
+            );
+            sendEvent({ type: "done", aiMsg });
+            res.end();
+            return;
+        }
+
+        const mergedFileTree = mergeFileTrees(project?.fileTree!, aiResult.fileTree || {})
+        await prisma.project.update({
+            where: {
+                id: projectId
+            }, data: {
+                fileTree: mergedFileTree
+            }
+        })
+        fetch(`http://${project?.publicDnsName}:9095/update-files`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ mergedFileTree: mergedFileTree })
+        })
+        await indexChangedFiles(project, aiResult.fileTree || {})
+        const aiMsg = await prisma.message.create({
+            data: {
+                isAi: true, replyTo: usrMsg.id, msg: aiResult.text, projectId
+            }
+        })
+        sendEvent({ type: "done", aiMsg });
+        res.end();
+    } catch (err) {
+        console.error("Send message stream error:", err);
+        sendEvent({ type: "error", message: "Something went wrong while generating the response." });
+        res.end();
     }
-    const mergedFileTree = mergeFileTrees(project?.fileTree!, aiResult.fileTree || {})
-    await prisma.project.update({
-        where: {
-            id: projectId
-        }, data: {
-            fileTree: mergedFileTree
-        }
-    })
-    fetch(`http://${project?.publicDnsName}:9095/update-files`, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ mergedFileTree: mergedFileTree })
-    })
-    await indexChangedFiles(project, aiResult.fileTree || {})
-    const aiMsg = await prisma.message.create({
-        data: {
-            isAi: true, replyTo: usrMsg.id, msg: aiResult.text, projectId
-        }
-    })
-    res.json({ aiMsg })
 })
 // ============================================================== ASSIGN PROJECT
 app.get("/assign/:projName", middleAuth, async (req, res) => {
