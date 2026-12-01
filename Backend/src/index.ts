@@ -1,15 +1,15 @@
 import { AutoScalingClient, DescribeAutoScalingInstancesCommand, SetDesiredCapacityCommand, TerminateInstanceInAutoScalingGroupCommand } from "@aws-sdk/client-auto-scaling";
 import { DescribeInstancesCommand, EC2Client } from "@aws-sdk/client-ec2";
-import { Redis } from 'ioredis';
 
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import 'dotenv/config';
 import express, { NextFunction, Request, Response } from 'express';
 import { OAuth2Client } from 'google-auth-library';
+import { Redis } from 'ioredis';
 import jwt from 'jsonwebtoken';
 import morgan from 'morgan';
-import { machine } from "node:os";
+// import { machine } from "node:os";
 import { PrismaClient } from "./generated/prisma/client.js";
 import githubAuth, { getGithubToken, getUserId } from "./githubAuth.js";
 import { generateResult } from "./services/ai.service.js";
@@ -165,12 +165,9 @@ const refreshedInstances = async () => {
 }
 refreshedInstances()
 
-
 setInterval(async () => {
     await refreshedInstances()
 }, 45000);
-
-
 
 setInterval(async () => {
     const ALL_INSTANCES = await redis.smembers('ALL_INSTANCES')
@@ -300,11 +297,8 @@ app.get("/fetchProjects", middleAuth, async (req, res) => {
     try {
         const cachedProjects = await redis.get(cacheKey);
         if (cachedProjects) {
-            console.log("Cache Hit");
             return res.status(200).json(JSON.parse(cachedProjects));
         }
-        console.log("Cache Miss - Fetching from DB");
-        console.log(req.userId)
         const allProjects = await prisma.project.findMany({
             where: {
                 userId: req.userId as unknown as string

@@ -24,24 +24,29 @@ function App() {
 
   async function verifyToken() {
     const token = localStorage.getItem("token");
-    if (token) {
-      const res = await fetch(
-        `${import.meta.env.VITE_BACKEND_URL}/verifyToken`,
-        {
-          headers: {
-            token: token,
+    try {
+      if (token) {
+        const res = await fetch(
+          `${import.meta.env.VITE_BACKEND_URL}/verifyToken`,
+          {
+            headers: {
+              token: token,
+            },
           },
-        },
-      );
-      if (res.status == 200) {
-        setLoaded(true);
-        // nav("/dashboard");
+        );
+        if (res.status == 200) {
+          setLoaded(true);
+          nav("/dashboard");
+        } else {
+          localStorage.removeItem("token");
+          setLoaded(true);
+          nav("/");
+        }
       } else {
-        localStorage.removeItem("token");
         setLoaded(true);
-        nav("/");
       }
-    } else {
+    } catch (error) {
+      console.log("Error While verifying token", error);
       setLoaded(true);
     }
   }
