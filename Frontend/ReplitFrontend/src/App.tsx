@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Route, Routes, useNavigate } from "react-router-dom";
+import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Alert } from "./components/Alert";
 import DashboardPage from "./components/DashboardPage";
 import GithubOptions from "./components/GithubOptions";
@@ -13,6 +13,7 @@ import SignIn from "./components/SignIn";
 export type alertType = "success" | "error" | "warning" | "info";
 
 function App() {
+  const { pathname } = useLocation();
   const nav = useNavigate();
   const [showAlert, setShowAlert] = useState(false);
   const [alertMsg, setAlertMsg] = useState("");
@@ -36,7 +37,7 @@ function App() {
         );
         if (res.status == 200) {
           setLoaded(true);
-          nav("/dashboard");
+          if (pathname != "/github/") nav("/dashboard");
         } else {
           localStorage.removeItem("token");
           setLoaded(true);
